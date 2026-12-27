@@ -10,7 +10,7 @@ import type { TodayTrip } from './timeline'
 import { durationText } from './today-text'
 
 /** What the service stores. The caller adds the trip and the date of today. */
-export type ChangeToSave = Pick<QuickChange, 'label' | 'changed'>
+export type ChangeToSave = Pick<QuickChange, 'label' | 'changed' | 'added'>
 
 export interface PreparedChange {
   readonly change: ChangeToSave
@@ -25,6 +25,8 @@ export interface PreviewRow {
   readonly from: string
   readonly to?: string
   readonly hint?: string
+  /** The stop that the planner adds now. */
+  readonly isNew?: boolean
 }
 
 export interface MovePreview {
@@ -58,19 +60,16 @@ export function previewMove(
   const result = moveStops(day.plan, move)
   const label = moveLabel(trip, move)
   const common = {
-    rows: rowsOf(day, move, result),
+    rows: rowsOf(day, result, move.kind === 'longer' ? move.stopId : undefined),
     warning: result.movesFixedStop
       ? 'This time is fixed. Move it only if the booking changed.'
       : undefined,
   }
-  const [noRoomId] = result.noRoom
-  if (noRoomId) {
-    const text = `No room today. ${nameOf(trip, noRoomId)} would end after midnight.`
-    return { ...common, problem: { kind: 'no-room', text } }
-  }
+  const problem = problemOf(result, (id) => nameOf(trip, id))
+  if (problem?.kind === 'no-room') return { ...common, problem }
   return {
     ...common,
-    problem: clashOf(trip, result),
+    problem,
     solution: solutionOf(trip, day.plan, move, result, label),
     change: { label, changed: result.changes },
     savedText: `Saved. ${countStops(result.changes.length)} moved.`,
@@ -115,7 +114,7 @@ export function laterStops(
   }))
 }
 
-interface Day {
+export interface Day {
   readonly trip: TodayTrip
   readonly plan: DayPlan
   readonly blocks: ReturnType<typeof toBlocks>
@@ -123,7 +122,14 @@ interface Day {
 
 /** The day of a stop in the form that the rule for the moved stops needs. */
 function dayOf(trip: TodayTrip, stopId: string, phoneZone: string): Day {
-  const dayId = itemOf(trip, stopId).day_id
+  return dayPlanOf(trip, itemOf(trip, stopId).day_id, phoneZone)
+}
+
+export function dayPlanOf(
+  trip: TodayTrip,
+  dayId: string,
+  phoneZone: string,
+): Day {
   const stops = trip.items.filter((item) => item.day_id === dayId)
   const all = [
     ...buildTimeline(trip, phoneZone),
@@ -145,10 +151,12 @@ function dayOf(trip: TodayTrip, stopId: string, phoneZone: string): Day {
   return { trip, plan, blocks: toBlocks(stops, utcOffsets) }
 }
 
-function rowsOf(
+/** The moved stops, each clash and the first stop that stays. */
+export function rowsOf(
   { trip, plan, blocks }: Day,
-  move: Move,
   result: MovedDay,
+  /** Only the end of this stop moves. */
+  longerId?: string,
 ): readonly PreviewRow[] {
   const changes = new Map(result.changes.map((change) => [change.id, change]))
   const isShown = (id: string): boolean => changes.has(id)
@@ -163,7 +171,7 @@ function rowsOf(
       const change = changes.get(stop.id)
       const item = itemOf(trip, stop.id)
       const isFixed = isFixedStop(item, plan.bookings?.get(stop.id) ?? [])
-      const onlyEnd = move.kind === 'longer' && stop.id === move.stopId
+      const onlyEnd = stop.id === longerId
       const suffix = onlyEnd ? ', end' : isFixed ? ', fixed' : ''
       return {
         id: stop.id,
@@ -177,17 +185,27 @@ function rowsOf(
     })
 }
 
-function clashOf(
-  trip: TodayTrip,
-  { clashes }: MovedDay,
+export function problemOf(
+  { clashes, noRoom }: MovedDay,
+  nameFor: (id: string) => string,
 ): MovePreview['problem'] {
+  const [noRoomId] = noRoom
+  if (noRoomId) {
+    const text = `No room today. ${nameFor(noRoomId)} would end after midnight.`
+    return { kind: 'no-room', text }
+  }
   const [clash] = clashes
   if (!clash) return undefined
   const late = durationText(clash.minutesLate)
-  return {
-    kind: 'clash',
-    text: `You reach ${nameOf(trip, clash.stopId)} about ${late} late. Its time is fixed.`,
-  }
+  const text = `You reach ${nameFor(clash.stopId)} about ${late} late. Its time is fixed.`
+  return { kind: 'clash', text }
+}
+
+export function withoutStop(plan: DayPlan, id: string): DayPlan {
+  const stops = plan.stops.map((stop) =>
+    stop.id === id ? { ...stop, skipped: true } : stop,
+  )
+  return { ...plan, stops }
 }
 
 function solutionOf(
@@ -199,10 +217,7 @@ function solutionOf(
 ): MovePreview['solution'] {
   if (!skipToSolve) return undefined
   const name = nameOf(trip, skipToSolve)
-  const stops = plan.stops.map((stop) =>
-    stop.id === skipToSolve ? { ...stop, skipped: true } : stop,
-  )
-  const { changes } = moveStops({ ...plan, stops }, move)
+  const { changes } = moveStops(withoutStop(plan, skipToSolve), move)
   return {
     button: `Skip ${name}`,
     change: {
@@ -220,11 +235,11 @@ function moveLabel(trip: TodayTrip, move: Move): string {
   return `${name} ${durationText(move.minutes)} ${move.kind}`
 }
 
-function countStops(count: number): string {
+export function countStops(count: number): string {
   return count === 1 ? '1 stop' : `${count} stops`
 }
 
-function nameOf(trip: TodayTrip, id: string): string {
+export function nameOf(trip: TodayTrip, id: string): string {
   return itemOf(trip, id).name
 }
 
@@ -232,6 +247,12 @@ function itemOf(trip: TodayTrip, id: string): PersistedItem {
   const item = trip.items.find((candidate) => candidate.id === id)
   if (!item) throw new RangeError(`Stop ${id} is not in this trip.`)
   return item
+}
+
+/** Another window can delete, skip or empty a stop while its sheet is open. */
+export function canMove(trip: TodayTrip, id: string): boolean {
+  const item = trip.items.find((candidate) => candidate.id === id)
+  return Boolean(item?.time_start) && item?.skipped !== true
 }
 
 /** The planner decides whether the app may move this stop by itself. */

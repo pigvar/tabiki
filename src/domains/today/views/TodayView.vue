@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { phoneTimeZone } from '@/shared/clock'
 import FieldIcon from '@/shared/ui/FieldIcon.vue'
+import { addContextOf } from '../add-stop-plan'
+import AddStopSheet from '../components/AddStopSheet.vue'
 import ChangeBar from '../components/ChangeBar.vue'
 import DetailsSheet from '../components/DetailsSheet.vue'
 import MoveSheet from '../components/MoveSheet.vue'
@@ -14,9 +16,15 @@ import StopSheet from '../components/StopSheet.vue'
 import TodaySheet from '../components/TodaySheet.vue'
 import { useNow } from '../composables/use-now'
 import { useQuickChanges } from '../composables/use-quick-changes'
+import { useAddStopStore } from '../stores/add-stop-store'
 import { useSavedTrip } from '../composables/use-saved-trip'
 import { describeToday } from '../today-screen'
-import { fixChange, skipChange, unskipChange } from '../quick-change-plan'
+import {
+  canMove,
+  fixChange,
+  skipChange,
+  unskipChange,
+} from '../quick-change-plan'
 import type { PreparedChange } from '../quick-change-plan'
 import type { StopCard } from '../today-screen'
 import '../components/today.css'
@@ -50,15 +58,47 @@ const changes = useQuickChanges({
 })
 const { bar, busy, error, lastChange } = changes
 
+// The plus button belongs to the tab bar, so a store connects both.
+const addStop = useAddStopStore()
+const addContext = computed(
+  () => trip.value && addContextOf(trip.value, now.value, phoneZone.value),
+)
+watch(addContext, (context) => (addStop.isPossible = context !== undefined), {
+  immediate: true,
+})
+onUnmounted(() => addStop.close())
+
 function open(next: Sheet | undefined): void {
   changes.clearError()
+  addStop.isOpen = false
   sheet.value = next
 }
+
+/** Another window can change the stop of the open sheet. This runs before Vue
+    draws the sheet again, so the sheet never sees a stop that is gone. */
+watch(trip, (current) => {
+  const shown = sheet.value
+  if (!current || !shown || shown.kind === 'notes' || !shown.stop.hasItem)
+    return
+  const { id } = shown.stop
+  if (!current.items.some((item) => item.id === id)) {
+    open(undefined)
+    changes.tell('This stop is no longer in the plan.')
+  } else if (
+    (shown.kind === 'later' || shown.kind === 'longer') &&
+    !canMove(current, id)
+  ) {
+    open(undefined)
+    changes.tell('This stop changed in another window.')
+  }
+})
 
 /** A failure keeps the sheet open, so that its text explains the reason. */
 async function save(prepared: PreparedChange, stop?: StopCard): Promise<void> {
   const isSaved = await changes.save(prepared)
+  const isGone = trip.value?.items.every((item) => item.id !== stop?.id)
   if (isSaved) open(undefined)
+  else if (stop && isGone) changes.tell('This stop is no longer in the plan.')
   else if (!sheet.value && stop) sheet.value = { kind: 'stop', stop }
 }
 
@@ -122,9 +162,20 @@ function setFixed(stop: StopCard, isFixed: boolean): void {
         :slug="slug"
         :notes-title="screen.notes?.title"
         :busy="busy"
+        :offers-to-add="screen.isEmpty && addStop.isPossible"
+        @add="addStop.isOpen = true"
         @open-notes="open({ kind: 'notes' })"
         @act="act($event, screen.next)"
       />
+      <button
+        v-if="!screen.next && screen.isEmpty && addStop.isPossible"
+        type="button"
+        class="today-button"
+        aria-haspopup="dialog"
+        @click="addStop.isOpen = true"
+      >
+        Add a stop today
+      </button>
       <RouterLink
         v-if="!screen.next"
         class="today-link"
@@ -186,6 +237,15 @@ function setFixed(stop: StopCard, isFixed: boolean): void {
       v-if="trip && sheet?.kind === 'details'"
       :trip="trip"
       :stop="sheet.stop"
+      :busy="busy"
+      :error="error"
+      @close="open(undefined)"
+      @save="save"
+    />
+    <AddStopSheet
+      v-if="trip && addContext && addStop.isOpen"
+      :trip="trip"
+      :context="addContext"
       :busy="busy"
       :error="error"
       @close="open(undefined)"

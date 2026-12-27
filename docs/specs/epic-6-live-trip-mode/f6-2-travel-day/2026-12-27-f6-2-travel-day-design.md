@@ -169,7 +169,7 @@ Dates decide, and the `status` field of the trip does not. A past trip in a test
 
 **Leave.** **Plan** opens today in the full plan. The **Trips** and **Settings** tabs work as always, and so does the back button of the phone. The app does not pull the person back during the same visit. A visit ends after 30 minutes in the background. A reload before that keeps the page. **Plan** also scrolls to the day of today and opens it.
 
-**Return.** During this period, the tab bar has a **Today** tab. On the Today screen, the plus button adds a stop. On other screens, it keeps **New trip** and **Import**.
+**Return.** During this period, the tab bar has a **Today** tab. On the Today screen, the plus button adds a stop. If today has no day in the trip, the button keeps its menu. On other screens, it keeps **New trip** and **Import**.
 
 `main.ts` starts the router before the database is ready. So the check for Today runs after the database opens and before the app shows its first screen.
 
@@ -243,7 +243,11 @@ The plus button opens a sheet with a name, a moment, a length and an optional pl
 | **After the tram** | The end of the next stop, plus the gap that was there up to 30 minutes |
 | **Any time**       | None                                                                   |
 
-The stops after the new stop follow the same rule and the same preview. With no signal, the planner types the place as text, and the map app searches for it.
+The button for the second moment says **After the next stop**, because a name can be too long. The list of new times starts with the new stop and its time. The stops after it follow the same rule and the same preview. If the planner skips a stop to solve a clash, the new stop keeps that time. With no signal, the planner types the place as text, and the map app searches for it.
+
+### Another window
+
+If another window deletes the stop of an open sheet, the sheet closes. The bar then says "This stop is no longer in the plan."
 
 ### The group gets the change
 

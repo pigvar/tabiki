@@ -9,6 +9,7 @@ import { TripRepository } from '@/domains/trip/repositories/TripRepository'
 import { usePreferencesStore } from '@/shared/stores/preferences-store'
 import { logger } from '@/shared/logger'
 import { useActiveTrip } from '@/domains/today/composables/use-active-trip'
+import { useAddStopStore } from '@/domains/today/stores/add-stop-store'
 import RadialFab from '@/app/components/RadialFab.vue'
 import NewTripModal from '@/domains/trip/components/NewTripModal.vue'
 
@@ -18,6 +19,7 @@ const { transitionName } = useTabDirection()
 const db = inject(DB_KEY)
 const prefs = usePreferencesStore()
 const activeTrip = useActiveTrip()
+const addStop = useAddStopStore()
 
 const isModalOpen = ref(false)
 const createError = ref<string | null>(null)
@@ -128,7 +130,18 @@ async function onModalSubmit(payload: {
       </div>
 
       <div class="tab-bar__fab-slot">
+        <button
+          v-if="route.name === 'today' && addStop.isPossible"
+          type="button"
+          class="add-stop"
+          aria-haspopup="dialog"
+          aria-label="Add a stop"
+          @click="addStop.isOpen = true"
+        >
+          <FieldIcon name="add" />
+        </button>
         <RadialFab
+          v-else
           ref="radialRef"
           :suppress-close="isModalOpen"
           @new="onRadialNew"
@@ -294,5 +307,23 @@ async function onModalSubmit(payload: {
   align-items: center;
   justify-content: center;
   position: relative;
+}
+
+/* The same look as the plus button of the other pages. */
+.add-stop {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 3px solid var(--color-card);
+  border-radius: var(--radius-full);
+  background: var(--color-ink);
+  box-shadow: var(--shadow-sm);
+  color: var(--color-on-accent);
+}
+
+.add-stop svg {
+  width: 22px;
+  height: 22px;
 }
 </style>

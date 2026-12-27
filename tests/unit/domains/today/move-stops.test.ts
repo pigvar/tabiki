@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { moveStops } from '@/domains/today/move-stops'
+import { insertStop, moveStops } from '@/domains/today/move-stops'
 import type { DayPlan, Move, MovableStop } from '@/domains/today/move-stops'
 import { mapItem } from '@/domains/trip-data/mappers/item-mapper'
 import { parseDay } from '@/lib/trkip-format'
@@ -385,6 +385,81 @@ describe('a new order', () => {
       { id: 'castle', time_start: '13:30', time_end: '15:15' },
     ])
     expect(result.clashes).toEqual([{ stopId: 'aquarium', minutesLate: 105 }])
+  })
+})
+
+describe('a new stop', () => {
+  const now = (minutes: number, length = 15) => ({
+    id: 'new',
+    length,
+    at: { minutes, offset: 0 },
+  })
+  const newTimes = (plan: DayPlan, stop: Parameters<typeof insertStop>[1]) => {
+    const { added, changes } = insertStop(plan, stop)
+    return [
+      `new ${added.time_start}-${added.time_end}`,
+      ...changes.map((c) => `${c.id} ${c.time_start}-${c.time_end}`),
+    ]
+  }
+
+  it('Now: moves the tram and lunch as in the picture of the design', () => {
+    const plan = { stops: day4 }
+    expect(newTimes(plan, now(10 * 60 + 50))).toEqual([
+      'new 10:50-11:05',
+      'tram-ride 11:20-12:00',
+      'lunch-alfama 12:20-13:20',
+    ])
+    expect(insertStop(plan, now(10 * 60 + 50)).clashes).toEqual([])
+  })
+
+  it('Now: moves nothing when the stop fits', () => {
+    expect(newTimes({ stops: day4 }, now(18 * 60 + 5))).toEqual([
+      'new 18:05-18:20',
+    ])
+  })
+
+  it('Now: does not move a stop that already runs', () => {
+    expect(newTimes({ stops: day4 }, now(9 * 60 + 30))).toEqual([
+      'new 09:30-09:45',
+    ])
+  })
+
+  it('Now: leaves 30 minutes when no stop comes before', () => {
+    const stops = [stop('a', '10:00', '11:00')]
+    expect(newTimes({ stops }, now(9 * 60 + 30))).toEqual([
+      'new 09:30-09:45',
+      'a 10:15-11:15',
+    ])
+  })
+
+  it('After a stop: starts after the gap that was there', () => {
+    const added = { id: 'new', length: 30, afterId: 'tram-ride' }
+    expect(newTimes({ stops: day4 }, added)).toEqual([
+      'new 12:00-12:30',
+      'lunch-alfama 12:50-13:50',
+    ])
+  })
+
+  it('names a clash and the stop that solves it', () => {
+    const added = { id: 'new', length: 60, afterId: 'tram-ride' }
+    const result = insertStop({ stops: day4 }, added)
+    expect(result.clashes).toEqual([{ stopId: 'aquarium', minutesLate: 50 }])
+    expect(result.skipToSolve).toBe('lunch-alfama')
+  })
+
+  it('has no room when the new stop itself passes midnight', () => {
+    const late = insertStop({ stops: [] }, now(23 * 60 + 50))
+    expect(late.noRoom).toEqual(['new'])
+    expect(insertStop({ stops: [] }, now(24 * 60)).noRoom).toEqual(['new'])
+  })
+
+  it('works on an empty day', () => {
+    expect(newTimes({ stops: [] }, now(10 * 60))).toEqual(['new 10:00-10:15'])
+  })
+
+  it('refuses a chosen stop without a time', () => {
+    const added = { id: 'new', length: 15, afterId: 'nothing' }
+    expect(() => insertStop({ stops: day4 }, added)).toThrow(RangeError)
   })
 })
 

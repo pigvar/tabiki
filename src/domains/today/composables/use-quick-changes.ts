@@ -21,6 +21,8 @@ export interface QuickChanges {
   save(prepared: PreparedChange): Promise<boolean>
   undo(): Promise<void>
   clearError(): void
+  /** Shows a short text in the bar, without Undo. */
+  tell(text: string): void
 }
 
 export interface ChangeBar {
@@ -98,6 +100,7 @@ export function useQuickChanges(options: Options): QuickChanges {
     error,
     busy: computed(() => running.value > 0),
     clearError: () => (error.value = undefined),
+    tell: (text) => show(text, false),
     save: ({ change, savedText }) =>
       run(async () => {
         const today = date()

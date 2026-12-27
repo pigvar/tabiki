@@ -6,6 +6,7 @@ import { laterStops, previewMove } from '../quick-change-plan'
 import type { PreparedChange } from '../quick-change-plan'
 import type { TodayTrip } from '../timeline'
 import type { StopCard } from '../today-screen'
+import NewTimes from './NewTimes.vue'
 import TodaySheet from './TodaySheet.vue'
 
 const props = defineProps<{
@@ -29,9 +30,15 @@ const minutes = ref(30)
 const afterId = ref<string>()
 const choosesOrder = ref(false)
 
+/** Another window can delete the chosen stop. The delay then counts again. */
+const validAfterId = computed(() =>
+  others.value.some(({ id }) => id === afterId.value)
+    ? afterId.value
+    : undefined,
+)
 const move = computed<Move>(() =>
-  afterId.value
-    ? { kind: 'after', stopId: props.stop.id, afterId: afterId.value }
+  validAfterId.value
+    ? { kind: 'after', stopId: props.stop.id, afterId: validAfterId.value }
     : { kind: props.kind, stopId: props.stop.id, minutes: minutes.value },
 )
 const preview = computed(() =>
@@ -71,7 +78,7 @@ function save(): void {
         :key="value"
         type="button"
         class="today-chip"
-        :aria-pressed="!afterId && minutes === value"
+        :aria-pressed="!validAfterId && minutes === value"
         @click="chooseDelay(value)"
       >
         {{ text }}
@@ -104,28 +111,7 @@ function save(): void {
       </ul>
     </template>
 
-    <p id="today-move-times" class="today-sheet__label">New times</p>
-    <ul aria-labelledby="today-move-times" aria-live="polite">
-      <li v-for="row in preview.rows" :key="row.id" class="today-change">
-        <span>
-          <bdi>{{ row.name }}</bdi>
-          <span v-if="row.hint" class="today-change__hint">{{ row.hint }}</span>
-        </span>
-        <span v-if="row.to" class="today-change__time">
-          {{ row.from }} to <b>{{ row.to }}</b>
-        </span>
-        <span v-else class="today-change__time">{{ row.from }} stays</span>
-      </li>
-    </ul>
-
-    <p v-if="preview.problem" class="today-problem" role="alert">
-      <FieldIcon name="warning" />
-      <span>{{ preview.problem.text }}</span>
-    </p>
-    <p v-if="error" class="today-problem" role="alert">
-      <FieldIcon name="warning" />
-      <span>{{ error }}</span>
-    </p>
+    <NewTimes :rows="preview.rows" :problem="preview.problem" :error="error" />
 
     <div class="today-actions">
       <button

@@ -52,6 +52,8 @@ export interface StopList {
 }
 
 export interface TodayScreen {
+  /** Today has a day in the plan, but no stop on it. */
+  readonly isEmpty: boolean
   /** The date of today in the trip, such as `2027-05-14`. */
   readonly date: string
   readonly day: string
@@ -77,6 +79,7 @@ export function describeToday(
   const view = findNextStop(trip, now, phoneZone)
   const tripStart = firstDate(trip)
   return {
+    isEmpty: view.phase === 'empty',
     date: view.date,
     day: dayTitle(trip, view.date),
     headline: headlineText(view.phase, view.date, tripStart),

@@ -54,6 +54,26 @@ export interface MovedDay {
   readonly checkTimetable: readonly string[]
 }
 
+/** A stop that the planner adds now, or behind another stop of the day. */
+export type NewStop = {
+  readonly id: string
+  /** In minutes. */
+  readonly length: number
+} & (
+  | {
+      /** The minutes since midnight on a clock with this UTC offset. */
+      readonly at: { readonly minutes: number; readonly offset: number }
+      readonly afterId?: undefined
+    }
+  | { readonly afterId: string; readonly at?: undefined }
+)
+
+export interface DayWithNewStop extends MovedDay {
+  readonly added: { readonly time_start: string; readonly time_end: string }
+  /** The same place in the day, also after another stop leaves it. */
+  readonly pinned: NewStop
+}
+
 interface Placed {
   readonly block: Block
   readonly start: number
@@ -74,12 +94,96 @@ const GAP_TO_KEEP = 30
 /** Moves one stop of a day. Section 3 of the F6.2 design holds the rules. */
 export function moveStops(plan: DayPlan, move: Move): MovedDay {
   const result = moveOnce(plan, move)
-  return { ...result, skipToSolve: findSkip(plan, move, result) }
+  const calculate = (day: DayPlan) => moveOnce(day, move)
+  const skipToSolve = findSkipIn(plan, result, calculate, move.stopId)
+  return { ...result, skipToSolve }
+}
+
+/** Adds a stop. The stops after it follow the same rule as after a delay. */
+export function insertStop(plan: DayPlan, stop: NewStop): DayWithNewStop {
+  const result = insertOnce(plan, stop)
+  const skipToSolve = findSkipIn(plan, result, (day) =>
+    insertOnce(day, result.pinned),
+  )
+  return { ...result, skipToSolve }
+}
+
+function insertOnce(plan: DayPlan, stop: NewStop): DayWithNewStop {
+  const blocks = toBlocks(plan.stops, plan.utcOffsets)
+  const { first, rest } = placeNewStop(blocks, stop)
+  const { changes, noRoom, ...others } = resultOf(plan, first, rest)
+  const offset = first.block.offsets.start
+  const lastEnd = MINUTES_PER_DAY - offset
+  const fits = first.start < lastEnd && first.end <= lastEnd
+  return {
+    ...others,
+    changes: changes.filter(({ id }) => id !== stop.id),
+    noRoom: [
+      ...(fits ? [] : [stop.id]),
+      ...noRoom.filter((id) => id !== stop.id),
+    ],
+    movesFixedStop: false,
+    pinned: {
+      id: stop.id,
+      length: stop.length,
+      at: { minutes: first.start + offset, offset },
+    },
+    added: {
+      time_start: clockTime(first.start, offset),
+      time_end: clockTime(first.end, offset),
+    },
+  }
+}
+
+/** The gap before the later stops counts from the stop that comes before. */
+function placeNewStop(
+  blocks: readonly Block[],
+  { id, length, at, afterId }: NewStop,
+): { readonly first: Placed; readonly rest: readonly Block[] } {
+  const chosen = blocks.findIndex(({ stop }) => stop.id === afterId)
+  if (afterId !== undefined && chosen < 0) {
+    throw new RangeError(`Stop ${afterId} has no time on this day.`)
+  }
+  const wanted = at && at.minutes - at.offset
+  const firstLater = blocks.findIndex(({ start }) => start >= (wanted ?? 0))
+  const next =
+    wanted === undefined
+      ? chosen + 1
+      : firstLater < 0
+        ? blocks.length
+        : firstLater
+  const oldEnd = next > 0 ? effectiveEnd(blocks, next - 1) : -Infinity
+  const rest = blocks.slice(next)
+  const start = wanted ?? oldEnd + gapAfter(oldEnd, rest)
+  const offset = at?.offset ?? blocks[chosen].offsets.end
+  const block: Block = {
+    stop: { id, type: 'activity', sort_order: 0 },
+    start,
+    end: start + length,
+    isOpen: false,
+    offsets: { start: offset, end: offset },
+  }
+  return {
+    first: { block, start, end: block.end, oldEnd, smallestGap: 0 },
+    rest,
+  }
 }
 
 function moveOnce(plan: DayPlan, move: Move): MovedDay {
   const blocks = toBlocks(plan.stops, plan.utcOffsets)
   const { first, rest } = placeMovedStop(blocks, move)
+  const { movesFixedStop, ...result } = resultOf(plan, first, rest)
+  return {
+    ...result,
+    movesFixedStop: move.kind !== 'longer' && movesFixedStop,
+  }
+}
+
+function resultOf(
+  plan: DayPlan,
+  first: Placed,
+  rest: readonly Block[],
+): MovedDay {
   const bookingsOf = ({ stop }: Block): readonly StopBookingState[] =>
     plan.bookings?.get(stop.id) ?? []
   const isFixed = (block: Block): boolean =>
@@ -95,7 +199,7 @@ function moveOnce(plan: DayPlan, move: Move): MovedDay {
     changes: withRoom.map(toChange),
     clashes,
     noRoom: moved.filter((stop) => !hasRoom(stop)).map(idOf),
-    movesFixedStop: move.kind !== 'longer' && isFixed(first.block),
+    movesFixedStop: isFixed(first.block),
     checkTimetable: withRoom
       .filter(({ block, start }) => {
         const isTrain = block.stop.category === 'train'
@@ -185,14 +289,18 @@ function placeAfter(
   const block = blocks[index]
   const chosenEnd = effectiveEnd(blocks, chosen)
   const rest = blocks.slice(chosen + 1)
-  const oldGap = (rest.at(0)?.start ?? Infinity) - chosenEnd
-  const gap = Math.max(0, Math.min(oldGap, GAP_TO_KEEP))
-  const start = chosenEnd + gap
+  const start = chosenEnd + gapAfter(chosenEnd, rest)
   const end = start + block.end - block.start
   return {
     first: { block, start, end, oldEnd: chosenEnd, smallestGap: 0 },
     rest,
   }
+}
+
+/** The gap that was there, up to 30 minutes. */
+function gapAfter(end: number, rest: readonly Block[]): number {
+  const oldGap = (rest.at(0)?.start ?? Infinity) - end
+  return Math.max(0, Math.min(oldGap, GAP_TO_KEEP))
 }
 
 /** A stop with no known length ends at the next stop, or at midnight. */
@@ -231,21 +339,23 @@ function toChange({ block, start, end, oldEnd }: Placed): StopChange {
   }
 }
 
-function findSkip(
+/** The movable stop closest to the clash whose skip leaves no problem. */
+function findSkipIn(
   plan: DayPlan,
-  move: Move,
   { clashes, changes }: MovedDay,
+  calculate: (plan: DayPlan) => MovedDay,
+  movedId?: string,
 ): string | undefined {
   if (clashes.length === 0) return undefined
   return changes
     .map(({ id }) => id)
-    .filter((id) => id !== move.stopId)
+    .filter((id) => id !== movedId)
     .reverse()
     .find((id) => {
       const stops = plan.stops.map((stop) =>
         stop.id === id ? { ...stop, skipped: true } : stop,
       )
-      const result = moveOnce({ ...plan, stops }, move)
+      const result = calculate({ ...plan, stops })
       return result.clashes.length === 0 && result.noRoom.length === 0
     })
 }

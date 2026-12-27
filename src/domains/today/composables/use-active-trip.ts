@@ -7,6 +7,8 @@ import { isNewVisit, rememberVisit } from '../visit'
 /** A page or a dialog where the person can lose what they typed. */
 const OPEN_FORM = 'form, textarea, [role="dialog"], dialog[open]'
 
+const FIRST_READ_AFTER_MS = 1000
+
 /**
  * Keeps the Today tab right while the app is open, and opens Today when the
  * person comes back after a long time. Only the frame of the app uses it.
@@ -40,11 +42,17 @@ export function useActiveTrip(): ReturnType<typeof useActiveTripStore> {
     () => route.path,
     () => db && void activeTrip.refresh(db),
   )
+  // The first page reads its own data first. All reads share one queue.
+  let firstRead: ReturnType<typeof setTimeout> | undefined
   onMounted(() => {
+    firstRead = setTimeout(() => {
+      if (db) void activeTrip.refresh(db)
+    }, FIRST_READ_AFTER_MS)
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', rememberVisit)
   })
   onUnmounted(() => {
+    clearTimeout(firstRead)
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('pagehide', rememberVisit)
   })
