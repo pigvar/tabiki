@@ -124,12 +124,12 @@ test('a day with no plan offers a stop for today', async ({ page }) => {
 
 test('the plus button keeps its menu on every other page', async ({ page }) => {
   await openToday(page, '2027-05-13', '10:48')
-  await expect(page.getByRole('button', { name: 'New trip menu' })).toHaveCount(
-    0,
-  )
+  await expect(
+    page.getByRole('button', { name: 'New trip or import' }),
+  ).toHaveCount(0)
   await page.getByRole('link', { name: 'Settings' }).tap()
   await expect(
-    page.getByRole('button', { name: 'New trip menu' }),
+    page.getByRole('button', { name: 'New trip or import' }),
   ).toBeVisible()
   await expect(
     page.getByRole('button', { name: 'Add a stop', exact: true }),
@@ -142,6 +142,6 @@ test('the plus button keeps its menu when today has no day in the trip', async (
   await openToday(page, '2027-05-17', '09:00')
   await expect(page.getByText('The trip is over.')).toBeVisible()
   await expect(
-    page.getByRole('button', { name: 'New trip menu' }),
+    page.getByRole('button', { name: 'New trip or import' }),
   ).toBeVisible()
 })
